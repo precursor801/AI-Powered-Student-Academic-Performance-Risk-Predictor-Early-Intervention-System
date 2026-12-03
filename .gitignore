@@ -1,0 +1,14 @@
+# Compiled binaries and object files
+*.exe
+*.o
+*.obj
+*.out
+
+# Generated CSV export reports
+*.csv
+
+# IDE / OS artifacts
+.vscode/
+.vs/
+Thumbs.db
+Desktop.ini

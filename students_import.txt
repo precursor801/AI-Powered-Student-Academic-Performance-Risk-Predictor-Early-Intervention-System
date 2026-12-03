@@ -1,0 +1,24 @@
+# Dummy Student Cohort Batch Import File (20 Students)
+# Delimiters supported: comma (,), pipe (|), semicolon (;), or tab
+# Columns: matric_no, full_name, course, cgpa, gpa, lab_assessment, continuous_assess, record_type, actual_outcome
+matric_no,full_name,course,cgpa,gpa,lab_assessment,continuous_assess,record_type,actual_outcome
+B032410201,Nurul Iman Binti Zainal,BAXI,3.82,3.88,92.5,90.0,ACTIVE,
+B032410202,Daniel Hakim Bin Zulkarnain,BITP,3.67,3.70,87.0,85.5,ACTIVE,
+B032410203,Wong Xin Yi,BAXZ,3.55,3.50,84.0,82.0,ACTIVE,
+B032410204,Kirthana A/P Murugan,BITS,3.42,3.38,80.5,78.0,ACTIVE,
+B032410205,Muhammad Syakir Bin Rosli,BAXI,3.25,3.30,77.0,75.5,ACTIVE,
+B032410206,Lim Pei Shan,BITP,3.12,3.05,74.0,72.5,ACTIVE,
+B032410207,Alia Maisarah Binti Norazman,BAXZ,2.98,2.90,71.0,69.0,ACTIVE,
+B032410208,Jason Lim Wei Jie,BITP,2.85,2.25,62.0,58.5,ACTIVE,
+B032410209,Nurin Qistina Binti Hasnan,BAXI,2.72,2.30,60.0,56.0,ACTIVE,
+B032410210,Sathish Kumar A/L Velu,BITS,2.64,2.15,57.5,54.0,ACTIVE,
+B032410211,Fatin Nabila Binti Shukri,BAXZ,2.50,2.35,55.0,52.5,ACTIVE,
+B032410212,Chew Ming Xuan,BITP,2.88,2.05,58.0,55.0,ACTIVE,
+B032410213,Aiman Firdaus Bin Kamarul,BAXI,2.40,2.20,53.0,50.0,ACTIVE,
+B032410214,Puteri Adriana Binti Suhaimi,BITS,2.32,2.00,51.0,48.5,ACTIVE,
+B032410215,Syahmi Hakim Bin Razali,BITS,1.88,1.45,38.0,35.5,ACTIVE,
+B032410216,Tan Jia Hao,BAXZ,1.74,1.30,33.5,31.0,ACTIVE,
+B032410217,Nurul Ain Binti Mokhtar,BAXI,1.95,1.50,41.0,37.0,ACTIVE,
+B032410218,Logeswaran A/L Nathan,BITP,1.62,1.20,29.5,27.5,ACTIVE,
+B032410219,Hafizuddin Bin Mazlan,BAXZ,2.08,1.55,43.0,39.5,ACTIVE,
+B032410220,Goh Mei Ling,BAXI,1.79,1.38,36.0,34.0,ACTIVE,
