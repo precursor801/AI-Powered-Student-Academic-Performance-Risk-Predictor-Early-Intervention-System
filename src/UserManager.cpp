@@ -1,3 +1,14 @@
+/**
+ * @file UserManager.cpp
+ * @brief Implementation of Module 1.1: User Account & Security Management.
+ *
+ * Provides:
+ *   - Self-service password change (available to both ADVISOR and ADMIN).
+ *   - Admin-only user management (View, Create, Update/Reset Password/Role, Delete).
+ *   - Safety invariants preventing an admin from deleting/demoting themselves or the
+ *     last remaining ADMIN account in the system.
+ */
+
 #include "UserManager.h"
 #include "ConsoleUtils.h"
 
@@ -10,6 +21,9 @@
 
 UserManager::UserManager(Database& db) : db_(db) {}
 
+/**
+ * @brief Loads all accounts (excluding passwords) from the `users` table.
+ */
 std::vector<UserAccount> UserManager::fetchUsers() {
     std::vector<UserAccount> list;
     const std::string sql =
@@ -35,12 +49,17 @@ std::vector<UserAccount> UserManager::fetchUsers() {
     return list;
 }
 
+/**
+ * @brief Looks up a user account by numeric `user_id` or case-insensitive `username`.
+ *        Returns `std::nullopt` if no matching user exists.
+ */
 std::optional<UserAccount> UserManager::findUserByIdOrUsername(const std::string& key) {
     std::string trimmed = ConsoleUI::trim(key);
     if (trimmed.empty()) {
         return std::nullopt;
     }
 
+    // Check if the search key consists purely of digits (could be a user_id OR numeric username)
     bool allDigits = std::all_of(trimmed.begin(), trimmed.end(), [](unsigned char ch) {
         return std::isdigit(ch) != 0;
     });
@@ -72,6 +91,10 @@ std::optional<UserAccount> UserManager::findUserByIdOrUsername(const std::string
     return u;
 }
 
+/**
+ * @brief Counts how many accounts currently hold the `ADMIN` role.
+ *        Used to guarantee the system is never left without an administrator.
+ */
 int UserManager::countAdmins() {
     MysqlResult res = db_.query("SELECT COUNT(*) FROM users WHERE role = 'ADMIN'");
     if (!res.valid()) {
@@ -81,6 +104,9 @@ int UserManager::countAdmins() {
     return (row && row[0]) ? std::atoi(row[0]) : 0;
 }
 
+/**
+ * @brief Displays a formatted table of all registered system users with color-coded roles.
+ */
 void UserManager::listUsers() {
     ConsoleUI::printSubHeader("Registered System Users");
     auto users = fetchUsers();
@@ -110,12 +136,17 @@ void UserManager::listUsers() {
               << "  Total accounts: " << users.size() << "\n";
 }
 
+/**
+ * @brief Lets the currently logged-in user update their own password after verifying
+ *        their existing password and confirming the new one (minimum 4 characters).
+ */
 void UserManager::changeOwnPassword(const UserSession& session) {
     ConsoleUI::printSubHeader("Change My Password (" + session.username + ")");
 
     std::string currentPwd = ConsoleUI::readPassword("  Current Password     : ");
     if (currentPwd.empty() && std::cin.eof()) return;
 
+    // Re-authenticate against DB to confirm the user knows their current password
     UserSession verifySession;
     if (!db_.authenticateUser(session.username, currentPwd, verifySession)) {
         std::cout << ConsoleUI::RED << "  Current password is incorrect.\n"
@@ -151,13 +182,17 @@ void UserManager::changeOwnPassword(const UserSession& session) {
     }
 }
 
+/**
+ * @brief Admin-only: creates a new ADVISOR or ADMIN account after validating uniqueness,
+ *        column length bounds, minimum password length, and password confirmation.
+ */
 void UserManager::createUser() {
     ConsoleUI::printSubHeader("Create New Advisor / Admin Account");
 
     std::string username = ConsoleUI::readLine("  Username (max 50 chars): ");
     if (username.empty() && std::cin.eof()) return;
     if (username.size() > 50) {
-        username = username.substr(0, 50);
+        username = username.substr(0, 50); // Enforce VARCHAR(50) schema limit
     }
 
     if (findUserByIdOrUsername(username).has_value()) {
@@ -168,7 +203,7 @@ void UserManager::createUser() {
 
     std::string fullName = ConsoleUI::readLine("  Full Name              : ");
     if (fullName.size() > 100) {
-        fullName = fullName.substr(0, 100);
+        fullName = fullName.substr(0, 100); // Enforce VARCHAR(100) schema limit
     }
 
     std::cout << "  Role: [1] ADVISOR (Standard Academic Advisor)  [2] ADMIN (Full Access)\n";
@@ -206,6 +241,13 @@ void UserManager::createUser() {
     }
 }
 
+/**
+ * @brief Admin-only: edits an existing user's full name, role, and/or password.
+ *
+ * Includes two safety guards:
+ *   1. An admin cannot demote their own currently active session.
+ *   2. The last remaining ADMIN in the database cannot be demoted to ADVISOR.
+ */
 void UserManager::updateUser(const UserSession& session) {
     ConsoleUI::printSubHeader("Reset User Password / Change Role");
     listUsers();
@@ -235,6 +277,7 @@ void UserManager::updateUser(const UserSession& session) {
     if (roleChoice == 1) newRole = "ADVISOR";
     else if (roleChoice == 2) newRole = "ADMIN";
 
+    // Prevent accidental lock-out of administrative access
     if (target.role == "ADMIN" && newRole != "ADMIN") {
         if (target.userId == session.userId) {
             std::cout << ConsoleUI::YELLOW
@@ -256,6 +299,7 @@ void UserManager::updateUser(const UserSession& session) {
         newPwd.clear();
     }
 
+    // Dynamically construct the UPDATE query, including `password` only if a valid new one was given
     std::ostringstream sql;
     sql << "UPDATE users SET "
         << "full_name = '" << db_.escapeString(target.fullName) << "', "
@@ -274,6 +318,10 @@ void UserManager::updateUser(const UserSession& session) {
     }
 }
 
+/**
+ * @brief Admin-only: permanently removes a user account after confirmation.
+ *        Blocks deleting the logged-in user or the last remaining ADMIN.
+ */
 void UserManager::deleteUser(const UserSession& session) {
     ConsoleUI::printSubHeader("Delete User Account");
     listUsers();
@@ -313,6 +361,84 @@ void UserManager::deleteUser(const UserSession& session) {
     }
 }
 
+/**
+ * @brief Admin-only: after re-verifying the logged-in ADMIN's password, displays
+ *        the credentials (username & password) of all ADVISOR-tier accounts.
+ *        ADMIN passwords are intentionally excluded.
+ */
+void UserManager::viewAdvisorPasswords(const UserSession& session) {
+    if (ConsoleUI::toUpper(session.role) != "ADMIN") {
+        std::cout << ConsoleUI::RED << "  Access denied. ADMIN privileges required.\n"
+                  << ConsoleUI::RESET;
+        return;
+    }
+
+    ConsoleUI::printSubHeader("Advisor Credentials Lookup (ADMIN Special Access)");
+    std::cout << ConsoleUI::YELLOW
+              << "  [SECURITY] Re-enter your ADMIN password to view advisor passwords.\n"
+              << ConsoleUI::RESET;
+
+    std::string adminPwd = ConsoleUI::readPassword("  Admin Password : ");
+    if (adminPwd.empty() && std::cin.eof()) return;
+
+    UserSession verifySession;
+    if (!db_.authenticateUser(session.username, adminPwd, verifySession) ||
+        ConsoleUI::toUpper(verifySession.role) != "ADMIN") {
+        std::cout << ConsoleUI::RED << "  Incorrect admin password. Access denied.\n"
+                  << ConsoleUI::RESET;
+        return;
+    }
+
+    const std::string sql =
+        "SELECT user_id, username, full_name, password "
+        "FROM users "
+        "WHERE role = 'ADVISOR' "
+        "ORDER BY user_id ASC";
+
+    MysqlResult res = db_.query(sql);
+    if (!res.valid()) {
+        std::cout << ConsoleUI::RED << "  Query error: " << db_.lastError()
+                  << "\n" << ConsoleUI::RESET;
+        return;
+    }
+
+    if (res.numRows() == 0) {
+        std::cout << ConsoleUI::YELLOW << "  No ADVISOR accounts found.\n" << ConsoleUI::RESET;
+        return;
+    }
+
+    std::cout << "\n" << ConsoleUI::BOLD
+              << std::left
+              << std::setw(6)  << "ID"
+              << std::setw(18) << "Username"
+              << std::setw(36) << "Full Name"
+              << "Password"
+              << ConsoleUI::RESET << "\n"
+              << std::string(84, '-') << "\n";
+
+    MYSQL_ROW row;
+    int count = 0;
+    while ((row = res.fetchRow()) != nullptr) {
+        int id           = row[0] ? std::atoi(row[0]) : 0;
+        std::string user = row[1] ? row[1] : "";
+        std::string name = row[2] ? row[2] : "";
+        std::string pwd  = row[3] ? row[3] : "";
+
+        std::cout << std::left
+                  << std::setw(6)  << id
+                  << std::setw(18) << ConsoleUI::truncateText(user, 16)
+                  << std::setw(36) << ConsoleUI::truncateText(name, 34)
+                  << ConsoleUI::YELLOW << pwd << ConsoleUI::RESET << "\n";
+        ++count;
+    }
+    std::cout << std::string(84, '-') << "\n"
+              << "  Total advisor accounts: " << count << "\n";
+}
+
+/**
+ * @brief Runs the Module 1.1 submenu, enforcing role-based access control (RBAC):
+ *        ADVISORs see only option [1], while ADMINs see options [1]-[6].
+ */
 void UserManager::runMenu(const UserSession& session) {
     const bool isAdmin = (ConsoleUI::toUpper(session.role) == "ADMIN");
 
@@ -323,7 +449,8 @@ void UserManager::runMenu(const UserSession& session) {
             std::cout << "  [2] View All User Accounts (Admin)\n"
                       << "  [3] Create New User Account (Admin)\n"
                       << "  [4] Reset User Password / Change Role (Admin)\n"
-                      << "  [5] Delete User Account (Admin)\n";
+                      << "  [5] Delete User Account (Admin)\n"
+                      << "  [6] View Advisor Passwords (Admin Special Access)\n";
         } else {
             std::cout << ConsoleUI::DIM
                       << "  [Note] User creation & role management are restricted to ADMIN accounts.\n"
@@ -331,7 +458,7 @@ void UserManager::runMenu(const UserSession& session) {
         }
         std::cout << "  [0] Back to Main Menu\n";
 
-        int maxOpt = isAdmin ? 5 : 1;
+        int maxOpt = isAdmin ? 6 : 1;
         int choice = ConsoleUI::readInt("\nSelect option [0-" + std::to_string(maxOpt) + "]: ", 0, maxOpt);
         if (choice == 0 || std::cin.eof()) {
             return;
@@ -343,6 +470,7 @@ void UserManager::runMenu(const UserSession& session) {
             case 3: if (isAdmin) createUser(); break;
             case 4: if (isAdmin) updateUser(session); break;
             case 5: if (isAdmin) deleteUser(session); break;
+            case 6: if (isAdmin) viewAdvisorPasswords(session); break;
         }
         ConsoleUI::pauseScreen();
     }

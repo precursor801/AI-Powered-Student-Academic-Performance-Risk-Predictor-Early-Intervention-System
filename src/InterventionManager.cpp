@@ -1,3 +1,16 @@
+/**
+ * @file InterventionManager.cpp
+ * @brief Implementation of Module 4.0: Early Intervention & Counseling Tracking (CRUD).
+ *
+ * Manages records in the `interventions` table, always joining with `students` so advisors
+ * see the student's Matric No, Name, Programme, and live Risk Score alongside each case.
+ * Supports:
+ *   - 4.1 Create Intervention (standalone or triggered via StudentManager callback)
+ *   - 4.2 View / Filter Interventions (All, by Status, or Unaddressed At-Risk Students)
+ *   - 4.3 Update Status, Action Plan, and Counseling Notes
+ *   - 4.4 Delete / Archive Intervention Case
+ */
+
 #include "InterventionManager.h"
 #include "ConsoleUtils.h"
 
@@ -9,6 +22,12 @@
 InterventionManager::InterventionManager(Database& db, StudentManager& studentMgr)
     : db_(db), studentMgr_(studentMgr) {}
 
+/**
+ * @brief Executes an INNER JOIN query between `interventions` and `students`.
+ *
+ * Results are ordered using MySQL's `FIELD()` function so unresolved cases appear first:
+ *   OPEN -> IN_PROGRESS -> RESOLVED, then highest risk score first.
+ */
 std::vector<InterventionRecord> InterventionManager::fetchInterventions(const std::string& whereClause) {
     std::vector<InterventionRecord> rows;
     std::ostringstream sql;
@@ -51,6 +70,9 @@ std::vector<InterventionRecord> InterventionManager::fetchInterventions(const st
     return rows;
 }
 
+/**
+ * @brief Looks up a single intervention case by its primary key `intervention_id`.
+ */
 std::optional<InterventionRecord> InterventionManager::findById(int interventionId) {
     auto rows = fetchInterventions("i.intervention_id = " + std::to_string(interventionId));
     if (rows.empty()) {
@@ -59,6 +81,9 @@ std::optional<InterventionRecord> InterventionManager::findById(int intervention
     return rows.front();
 }
 
+/**
+ * @brief Displays a formatted summary table of intervention cases with ANSI risk & status badges.
+ */
 void InterventionManager::printInterventionTable(const std::vector<InterventionRecord>& rows) {
     if (rows.empty()) {
         std::cout << ConsoleUI::YELLOW << "  No intervention records found.\n"
@@ -85,12 +110,14 @@ void InterventionManager::printInterventionTable(const std::vector<InterventionR
                   << std::setw(24) << ConsoleUI::truncateText(r.studentName, 22)
                   << ConsoleUI::riskBadge(r.riskLevel);
 
+        // Compensate for invisible ANSI color escape characters in `riskBadge`
         std::size_t riskLen = (r.riskLevel == "MEDIUM") ? 13 :
                               (r.riskLevel == "HIGH")   ? 11 : 10;
         if (riskLen < 14) {
             std::cout << std::string(14 - riskLen, ' ');
         }
 
+        // Compensate for invisible ANSI escape characters in `statusBadge` ("[<STATUS>]" = len + 2)
         std::cout << ConsoleUI::statusBadge(r.status);
         std::size_t statusLen = r.status.size() + 2;
         if (statusLen < 15) {
@@ -104,6 +131,9 @@ void InterventionManager::printInterventionTable(const std::vector<InterventionR
               << "  Total cases: " << rows.size() << "\n";
 }
 
+/**
+ * @brief Prints full details for a single intervention case, including counseling notes and timestamps.
+ */
 void InterventionManager::printInterventionDetails(const InterventionRecord& r) {
     ConsoleUI::printSubHeader("Intervention Case #" + std::to_string(r.interventionId));
     std::cout << std::fixed << std::setprecision(2)
@@ -118,6 +148,10 @@ void InterventionManager::printInterventionDetails(const InterventionRecord& r) 
               << "  Created / Updated: " << r.createdAt << " / " << r.updatedAt << "\n";
 }
 
+/**
+ * @brief Shared prompt helper that collects advisor name (defaulting to the logged-in user),
+ *        action plan, optional counseling notes, and initial status, then inserts into MySQL.
+ */
 void InterventionManager::insertInterventionPrompt(const StudentRecord& student,
                                                    const std::string& currentAdvisorName) {
     std::string advisor = ConsoleUI::readLine(
@@ -129,7 +163,7 @@ void InterventionManager::insertInterventionPrompt(const StudentRecord& student,
     std::string actionPlan = ConsoleUI::readLine("  Action Plan (max 255 chars): ");
     if (actionPlan.empty() && std::cin.eof()) return;
     if (actionPlan.size() > 255) {
-        actionPlan = actionPlan.substr(0, 255);
+        actionPlan = actionPlan.substr(0, 255); // Enforce VARCHAR(255) column limit
     }
     std::string notes = ConsoleUI::readLine("  Counseling Notes (optional): ", true);
 
@@ -156,14 +190,23 @@ void InterventionManager::insertInterventionPrompt(const StudentRecord& student,
               << ConsoleUI::RESET;
 }
 
+/**
+ * @brief Callback entry point invoked by StudentManager when an added/updated student
+ *        is flagged as HIGH or MEDIUM risk.
+ */
 void InterventionManager::createInterventionForStudent(const StudentRecord& student,
                                                        const std::string& currentAdvisorName) {
     ConsoleUI::printSubHeader("Create Early Intervention Case for " + student.matricNo);
-    std::cout << "  Student: " << student.fullName << " (" << student.course << ")  "
-              << ConsoleUI::riskBadge(student.riskLevel) << "\n\n";
+    std::cout << "  Student          : " << student.fullName << " (" << student.course << ")  "
+              << ConsoleUI::riskBadge(student.riskLevel) << "\n"
+              << "  Assigned Advisor : " << student.advisorName << "\n\n";
     insertInterventionPrompt(student, currentAdvisorName);
 }
 
+/**
+ * @brief 4.1 Create: Lists flagged ACTIVE students first for advisor convenience,
+ *        then prompts for a Student ID or Matric No and creates an intervention case.
+ */
 void InterventionManager::createIntervention(const std::string& currentAdvisorName) {
     ConsoleUI::printSubHeader("4.1 Create Counseling / Intervention Case");
 
@@ -185,6 +228,12 @@ void InterventionManager::createIntervention(const std::string& currentAdvisorNa
     insertInterventionPrompt(*opt, currentAdvisorName);
 }
 
+/**
+ * @brief 4.2 Read: Offers three views:
+ *   [1] All cases (with optional drill-down into full counseling notes by Case ID)
+ *   [2] Filtered by status (`OPEN`, `IN_PROGRESS`, or `RESOLVED`)
+ *   [3] Gap analysis: HIGH/MEDIUM-risk ACTIVE students who do NOT yet have an active case
+ */
 void InterventionManager::viewInterventions() {
     ConsoleUI::printSubHeader("4.2 View Active & Flagged Intervention Cases");
     std::cout << "  [1] View All Intervention Cases\n"
@@ -213,6 +262,7 @@ void InterventionManager::viewInterventions() {
         std::string statusStr = (st == 1) ? "OPEN" : (st == 2) ? "IN_PROGRESS" : "RESOLVED";
         printInterventionTable(fetchInterventions("i.status = '" + statusStr + "'"));
     } else if (choice == 3) {
+        // Subquery finds students with no OPEN or IN_PROGRESS intervention (RESOLVED doesn't count as active)
         auto unaddressed = studentMgr_.fetchStudents(
             "record_type = 'ACTIVE' AND risk_level IN ('HIGH', 'MEDIUM') "
             "AND student_id NOT IN ("
@@ -223,6 +273,10 @@ void InterventionManager::viewInterventions() {
     }
 }
 
+/**
+ * @brief 4.3 Update: Lets an advisor advance case status (e.g., OPEN -> IN_PROGRESS -> RESOLVED),
+ *        revise the action plan, or update counseling notes (pressing Enter keeps existing values).
+ */
 void InterventionManager::updateIntervention() {
     ConsoleUI::printSubHeader("4.3 Update Intervention Status & Advisor Notes");
     printInterventionTable(fetchInterventions());
@@ -273,6 +327,9 @@ void InterventionManager::updateIntervention() {
     }
 }
 
+/**
+ * @brief 4.4 Delete: Permanently deletes an intervention record after displaying details and confirming.
+ */
 void InterventionManager::deleteIntervention() {
     ConsoleUI::printSubHeader("4.4 Delete / Archive Intervention Case");
     printInterventionTable(fetchInterventions());
@@ -302,6 +359,9 @@ void InterventionManager::deleteIntervention() {
     }
 }
 
+/**
+ * @brief Runs the interactive Module 4.0 submenu loop.
+ */
 void InterventionManager::runMenu(const std::string& currentAdvisorName) {
     while (true) {
         ConsoleUI::printHeader("MODULE 4.0 - EARLY INTERVENTION & COUNSELING TRACKING");

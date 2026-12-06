@@ -1,3 +1,33 @@
+/**
+ * @file RiskEngine.cpp
+ * @brief Implementation of Module 3.0: Hybrid AI Risk Scoring & Native C++17 Logistic Regression Engine.
+ *
+ * How the Hybrid Risk Model works:
+ *   1. Feature Extraction (`computeDeficits`):
+ *      Converts raw academic marks (CGPA, GPA, Lab%, CA%) into 5 normalized risk deficits
+ *      in the range [0.0, 1.0], where 0.0 = zero risk (perfect score) and 1.0 = maximum risk:
+ *        - d1 = 1 - CGPA / 4.0          (cumulative academic deficit)
+ *        - d2 = 1 - GPA / 4.0           (current semester deficit)
+ *        - d3 = 1 - Lab / 100.0         (practical/lab deficit)
+ *        - d4 = 1 - CA / 100.0          (continuous assessment deficit)
+ *        - d5 = max(0, (CGPA - GPA)/4.0) (sudden semester-over-semester GPA drop)
+ *
+ *   2. Weighted Score (S_weighted in [0, 100]):
+ *      S_weighted = (w_cgpa*d1 + w_gpa*d2 + w_lab*d3 + w_ca*d4 + w_drop*d5) * 100
+ *
+ *   3. Logistic Regression Probability (P_ML in [0, 100]):
+ *      z = beta_0 + beta_1*d1 + beta_2*d2 + beta_3*d3 + beta_4*d4 + beta_5*d5
+ *      P_ML = sigmoid(z) * 100, where sigmoid(z) = 1 / (1 + e^-z)
+ *
+ *   4. Hybrid Fusion & Risk Tiering:
+ *      R_final = 0.5 * S_weighted + 0.5 * P_ML
+ *      Classified as HIGH (>= highThreshold), MEDIUM (>= medThreshold), or LOW.
+ *
+ *   5. Native ML Training (`trainLogisticRegression`):
+ *      Uses Batch Gradient Descent over labeled HISTORICAL records (`actual_outcome` 0 or 1)
+ *      to minimize Binary Cross-Entropy (BCE) log-loss and learn optimal beta_0..beta_5.
+ */
+
 #include "RiskEngine.h"
 #include "ConsoleUtils.h"
 
@@ -11,15 +41,33 @@
 
 RiskEngine::RiskEngine(Database& db) : db_(db) {}
 
+/**
+ * @brief Clamps `val` so it stays within [lo, hi].
+ *        Prevents out-of-range inputs or numerical overflow/underflow.
+ */
 double RiskEngine::clamp(double val, double lo, double hi) {
     return std::max(lo, std::min(val, hi));
 }
 
+/**
+ * @brief Logistic sigmoid activation function: sigma(z) = 1 / (1 + exp(-z)).
+ *
+ * Maps any real-valued linear combination `z` into a probability in (0, 1).
+ * Clamps `z` to [-500, 500] before calling `std::exp` so extreme inputs never
+ * produce `inf` or `NaN` in IEEE-754 double precision.
+ */
 double RiskEngine::sigmoid(double z) {
     double clamped = clamp(z, -500.0, 500.0);
     return 1.0 / (1.0 + std::exp(-clamped));
 }
 
+/**
+ * @brief Transforms raw student grades into 5 normalized risk deficit features [d1..d5].
+ *
+ * Each feature lies in [0.0, 1.0]:
+ *   - Higher grades -> lower deficit -> lower risk.
+ *   - `d5` only penalizes a *drop* (CGPA > GPA); if GPA improved above CGPA, `d5` is 0.
+ */
 std::array<double, 5> RiskEngine::computeDeficits(double cgpa, double gpa, double lab, double ca) {
     double d1 = clamp(1.0 - (cgpa / 4.0), 0.0, 1.0);
     double d2 = clamp(1.0 - (gpa / 4.0), 0.0, 1.0);
@@ -29,6 +77,10 @@ std::array<double, 5> RiskEngine::computeDeficits(double cgpa, double gpa, doubl
     return {d1, d2, d3, d4, d5};
 }
 
+/**
+ * @brief Loads the singleton parameter row (`param_id = 1`) from `ai_parameters`.
+ *        Falls back to struct defaults (and seeds the row if the table is empty).
+ */
 AIParameters RiskEngine::loadParameters() {
     AIParameters params;
     const std::string sql =
@@ -52,6 +104,7 @@ AIParameters RiskEngine::loadParameters() {
         return params;
     }
 
+    // Helper lambda: safely convert a C-string column to double, using fallback if SQL NULL
     auto parseOrDefault = [](const char* s, double fallback) {
         return s ? std::atof(s) : fallback;
     };
@@ -72,6 +125,10 @@ AIParameters RiskEngine::loadParameters() {
     return params;
 }
 
+/**
+ * @brief Saves weights, Logistic Regression betas, and risk thresholds to `ai_parameters` row #1.
+ *        Uses MySQL `ON DUPLICATE KEY UPDATE` so it works whether row #1 exists or not (upsert).
+ */
 bool RiskEngine::saveParameters(const AIParameters& params) {
     std::ostringstream oss;
     oss << std::fixed
@@ -100,11 +157,24 @@ bool RiskEngine::saveParameters(const AIParameters& params) {
     return db_.execute(oss.str());
 }
 
+/**
+ * @brief Resets all AI parameters back to the default constructor values of `AIParameters`.
+ */
 bool RiskEngine::resetDefaultParameters() {
     AIParameters defaults;
     return saveParameters(defaults);
 }
 
+/**
+ * @brief Evaluates a student's academic metrics using the provided `AIParameters`.
+ *
+ * Computes:
+ *   1. Deficits d1..d5
+ *   2. Weighted Score S_weighted in [0, 100]
+ *   3. Logistic Regression probability P_ML in [0, 100]
+ *   4. Hybrid Score R_final = 0.5 * S_weighted + 0.5 * P_ML
+ *   5. Risk Level tier ("HIGH", "MEDIUM", or "LOW")
+ */
 RiskResult RiskEngine::evaluate(double cgpa, double gpa, double lab, double ca,
                                 const AIParameters& params) const {
     RiskResult r;
@@ -115,6 +185,7 @@ RiskResult RiskEngine::evaluate(double cgpa, double gpa, double lab, double ca,
     r.d4 = d[3];
     r.d5 = d[4];
 
+    // Step 1: Rule-based weighted linear combination of deficits, scaled to 0-100
     double rawWeighted = (params.wCgpa * r.d1 +
                           params.wGpa  * r.d2 +
                           params.wLab  * r.d3 +
@@ -122,6 +193,7 @@ RiskResult RiskEngine::evaluate(double cgpa, double gpa, double lab, double ca,
                           params.wDrop * r.d5) * 100.0;
     r.weightedScore = clamp(rawWeighted, 0.0, 100.0);
 
+    // Step 2: ML Logistic Regression log-odds (z) -> probability P_ML via sigmoid
     double z = params.beta0 +
                params.beta1 * r.d1 +
                params.beta2 * r.d2 +
@@ -130,8 +202,10 @@ RiskResult RiskEngine::evaluate(double cgpa, double gpa, double lab, double ca,
                params.beta5 * r.d5;
     r.mlProbability = clamp(sigmoid(z) * 100.0, 0.0, 100.0);
 
+    // Step 3: Hybrid fusion gives equal 50/50 weight to domain weights and learned ML model
     r.finalScore = clamp(0.5 * r.weightedScore + 0.5 * r.mlProbability, 0.0, 100.0);
 
+    // Step 4: Map continuous risk score to discrete intervention tier
     if (r.finalScore >= params.highThreshold) {
         r.riskLevel = "HIGH";
     } else if (r.finalScore >= params.medThreshold) {
@@ -142,15 +216,34 @@ RiskResult RiskEngine::evaluate(double cgpa, double gpa, double lab, double ca,
     return r;
 }
 
+/**
+ * @brief Convenience overload: loads current `AIParameters` from MySQL and evaluates.
+ */
 RiskResult RiskEngine::evaluate(double cgpa, double gpa, double lab, double ca) {
     AIParameters params = loadParameters();
     return evaluate(cgpa, gpa, lab, ca, params);
 }
 
+/**
+ * @brief Trains the Logistic Regression model from scratch using Batch Gradient Descent.
+ *
+ * Mathematical steps:
+ *   - Loads all `HISTORICAL` student rows with non-null `actual_outcome` (y in {0, 1}).
+ *   - Initializes weights beta = [0, 0, 0, 0, 0, 0].
+ *   - For each epoch:
+ *       1. Accumulate gradients over ALL samples (Batch GD):
+ *            error_i = sigmoid(z_i) - y_i
+ *            dL/dbeta_0 += error_i
+ *            dL/dbeta_j += error_i * x_{i,j}   (for j = 1..5)
+ *       2. Update each parameter in the opposite direction of the mean gradient:
+ *            beta_j := beta_j - learningRate * (grad_j / N)
+ *   - Saves the learned beta_0..beta_5 into `ai_parameters` (preserving feature weights & thresholds).
+ *   - Prints initial vs. final Binary Cross-Entropy (BCE) loss and confusion-matrix metrics.
+ */
 bool RiskEngine::trainLogisticRegression(double learningRate, int epochs) {
     struct TrainingSample {
-        std::array<double, 5> x;
-        double y;
+        std::array<double, 5> x; // Feature vector [d1, d2, d3, d4, d5]
+        double y;                // Ground-truth binary label: 0.0 = Safe, 1.0 = Failed/Probation
     };
 
     const std::string sql =
@@ -165,6 +258,7 @@ bool RiskEngine::trainLogisticRegression(double learningRate, int epochs) {
         return false;
     }
 
+    // Build the in-memory training dataset
     std::vector<TrainingSample> dataset;
     MYSQL_ROW row;
     while ((row = res.fetchRow()) != nullptr) {
@@ -190,6 +284,9 @@ bool RiskEngine::trainLogisticRegression(double learningRate, int epochs) {
     std::array<double, 6> beta = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     const double n = static_cast<double>(dataset.size());
 
+    // Helper lambda to compute mean Binary Cross-Entropy (Log-Loss):
+    //   BCE = -(1/N) * sum( y*log(p) + (1-y)*log(1-p) )
+    // Probabilities are clamped away from 0 and 1 so std::log(0) never occurs.
     auto computeLoss = [&](const std::array<double, 6>& b) {
         double loss = 0.0;
         for (const auto& s : dataset) {
@@ -203,21 +300,24 @@ bool RiskEngine::trainLogisticRegression(double learningRate, int epochs) {
 
     double initialLoss = computeLoss(beta);
 
+    // Batch Gradient Descent optimization loop
     for (int epoch = 0; epoch < epochs; ++epoch) {
         std::array<double, 6> grad = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
+        // Pass 1: Accumulate error-weighted gradients across every sample in the dataset
         for (const auto& s : dataset) {
             double z = beta[0] + beta[1] * s.x[0] + beta[2] * s.x[1] +
                        beta[3] * s.x[2] + beta[4] * s.x[3] + beta[5] * s.x[4];
             double pred = sigmoid(z);
-            double err  = pred - s.y;
+            double err  = pred - s.y; // Derivative of BCE loss w.r.t. z simplifies neatly to (pred - y)
 
-            grad[0] += err;
+            grad[0] += err; // Intercept feature x_0 is implicitly 1.0
             for (std::size_t j = 0; j < 5; ++j) {
                 grad[j + 1] += err * s.x[j];
             }
         }
 
+        // Pass 2: Take one gradient step using the average gradient across all N samples
         for (std::size_t j = 0; j < 6; ++j) {
             beta[j] -= learningRate * (grad[j] / n);
         }
@@ -225,6 +325,8 @@ bool RiskEngine::trainLogisticRegression(double learningRate, int epochs) {
 
     double finalLoss = computeLoss(beta);
 
+    // Load existing parameters so we preserve custom feature weights & thresholds,
+    // and only overwrite the learned Logistic Regression beta coefficients.
     AIParameters params = loadParameters();
     params.beta0 = beta[0];
     params.beta1 = beta[1];
@@ -254,10 +356,17 @@ bool RiskEngine::trainLogisticRegression(double learningRate, int epochs) {
               << ", b4=" << params.beta4
               << ", b5=" << params.beta5 << "\n";
 
+    // Automatically show post-training evaluation metrics on the historical dataset
     printModelEvaluation(evaluateHistoricalModel(params));
     return true;
 }
 
+/**
+ * @brief Computes confusion matrix counts (TP, TN, FP, FN) and classification metrics
+ *        (Accuracy, Precision, Recall, F1-Score, BCE Loss) over HISTORICAL records.
+ *
+ * Uses standard probability threshold `p >= 0.5` to classify a sample as At-Risk (1).
+ */
 ModelEvaluationMetrics RiskEngine::evaluateHistoricalModel(const AIParameters& params) {
     ModelEvaluationMetrics m;
     const std::string sql =
@@ -292,6 +401,7 @@ ModelEvaluationMetrics RiskEngine::evaluateHistoricalModel(const AIParameters& p
         double y = static_cast<double>(actual);
         totalLoss -= (y * std::log(p) + (1.0 - y) * std::log(1.0 - p));
 
+        // Binary prediction at 50% probability decision boundary
         int pred = (p >= 0.5) ? 1 : 0;
         if (actual == 1 && pred == 1) ++m.tp;
         else if (actual == 0 && pred == 0) ++m.tn;
@@ -300,6 +410,7 @@ ModelEvaluationMetrics RiskEngine::evaluateHistoricalModel(const AIParameters& p
         ++m.totalSamples;
     }
 
+    // Derive aggregate percentages while guarding every denominator against zero division
     if (m.totalSamples > 0) {
         double n = static_cast<double>(m.totalSamples);
         m.bceLoss  = totalLoss / n;
@@ -311,12 +422,16 @@ ModelEvaluationMetrics RiskEngine::evaluateHistoricalModel(const AIParameters& p
             m.recall = (static_cast<double>(m.tp) / static_cast<double>(m.tp + m.fn)) * 100.0;
         }
         if (m.precision + m.recall > 0.0) {
+            // F1 = 2 * (Precision * Recall) / (Precision + Recall)
             m.f1Score = (2.0 * m.precision * m.recall) / (m.precision + m.recall);
         }
     }
     return m;
 }
 
+/**
+ * @brief Prints the 2x2 confusion matrix and performance metrics in a clear console layout.
+ */
 void RiskEngine::printModelEvaluation(const ModelEvaluationMetrics& m) const {
     ConsoleUI::printSubHeader("Logistic Regression Evaluation (HISTORICAL Dataset, P_ML >= 50%)");
     if (m.totalSamples == 0) {
@@ -340,6 +455,14 @@ void RiskEngine::printModelEvaluation(const ModelEvaluationMetrics& m) const {
               << "  BCE Log-Loss       : " << m.bceLoss   << "\n";
 }
 
+/**
+ * @brief Interactive "What-If" Academic Recovery Simulator (read-only; never writes to DB).
+ *
+ * Advisors can load an existing student's marks as a baseline (or enter custom hypothetical
+ * baseline marks) and experiment with target GPA/Lab/CA improvements to see how much
+ * a student's risk score and tier would drop—helpful for setting realistic recovery goals
+ * during counseling sessions.
+ */
 void RiskEngine::runWhatIfSimulator() {
     ConsoleUI::printSubHeader("\"What-If\" Academic Recovery Simulator (Read-Only Simulation)");
     AIParameters params = loadParameters();
@@ -355,6 +478,7 @@ void RiskEngine::runWhatIfSimulator() {
     if (std::cin.eof()) return;
 
     if (!key.empty()) {
+        // Load baseline metrics from MySQL for the requested student
         bool allDigits = std::all_of(key.begin(), key.end(), [](unsigned char ch) {
             return std::isdigit(ch) != 0;
         });
@@ -392,6 +516,7 @@ void RiskEngine::runWhatIfSimulator() {
 
     RiskResult before = evaluate(baseCgpa, baseGpa, baseLab, baseCa, params);
 
+    // Loop allows testing multiple hypothetical targets against the same baseline
     do {
         std::cout << "\n  Baseline: " << ConsoleUI::BOLD << label << ConsoleUI::RESET << "\n"
                   << std::fixed << std::setprecision(2)
@@ -413,6 +538,7 @@ void RiskEngine::runWhatIfSimulator() {
 
         RiskResult after = evaluate(simCgpa, simGpa, simLab, simCa, params);
 
+        // Local helper lambda to print a side-by-side Baseline vs. Simulated comparison row with delta
         auto printCompRow = [](const std::string& name, double b, double a, const std::string& unit) {
             double diff = a - b;
             std::cout << "  " << std::left << std::setw(22) << name
@@ -442,6 +568,7 @@ void RiskEngine::runWhatIfSimulator() {
                   << "  Risk Tier Transition : " << ConsoleUI::riskBadge(before.riskLevel)
                   << "  ->  " << ConsoleUI::riskBadge(after.riskLevel) << "\n";
 
+        // Provide actionable feedback showing distance from tier thresholds
         if (after.finalScore < params.medThreshold) {
             std::cout << ConsoleUI::GREEN << "  [OK] Target reaches LOW RISK (below "
                       << params.medThreshold << ").\n" << ConsoleUI::RESET;
@@ -459,6 +586,15 @@ void RiskEngine::runWhatIfSimulator() {
     } while (!std::cin.eof() && ConsoleUI::confirmAction("\n  Test another scenario for this baseline?"));
 }
 
+/**
+ * @brief Batch-recalculates `risk_score` and `risk_level` for every ACTIVE student in MySQL.
+ *        Called automatically after weights, thresholds, or ML betas change.
+ *
+ * Note: All rows are fetched and evaluated into `updates` first before executing UPDATE
+ * queries, so the `MysqlResult` buffer can be cleanly released first.
+ *
+ * @return Number of student records updated, or -1 if the initial SELECT query failed.
+ */
 int RiskEngine::recalculateAllActiveStudents() {
     AIParameters params = loadParameters();
     const std::string sql =
@@ -505,6 +641,9 @@ int RiskEngine::recalculateAllActiveStudents() {
     return updatedCount;
 }
 
+/**
+ * @brief Displays all current feature weights, Logistic Regression coefficients, and thresholds.
+ */
 void RiskEngine::displayParameters(const AIParameters& p) const {
     ConsoleUI::printSubHeader("Current AI Model Parameters (ai_parameters #1)");
     std::cout << std::fixed << std::setprecision(3)
@@ -530,6 +669,10 @@ void RiskEngine::displayParameters(const AIParameters& p) const {
               << "    HIGH RISK   : R_final >= " << p.highThreshold << "\n";
 }
 
+/**
+ * @brief Runs the interactive Module 3.0 submenu for configuring, training, evaluating,
+ *        and simulating the AI Risk Engine.
+ */
 void RiskEngine::runParameterMenu() {
     while (true) {
         ConsoleUI::printHeader("MODULE 3.0 - AI RISK ENGINE & PARAMETER MANAGEMENT");
@@ -549,9 +692,11 @@ void RiskEngine::runParameterMenu() {
         }
 
         if (choice == 1) {
+            // [1] Read-only view of current parameters
             displayParameters(loadParameters());
             ConsoleUI::pauseScreen();
         } else if (choice == 2) {
+            // [2] Edit feature weights w1..w5, optionally normalizing them to sum to 1.000
             AIParameters p = loadParameters();
             displayParameters(p);
             std::cout << "\nEnter new feature weights (0.000 - 1.000):\n";
@@ -568,6 +713,7 @@ void RiskEngine::runParameterMenu() {
                 ConsoleUI::pauseScreen();
                 continue;
             }
+            // Offer automatic normalization if the weights don't already sum to ~1.000
             if (std::fabs(sum - 1.0) > 0.001) {
                 std::cout << ConsoleUI::YELLOW << "  Note: Weights sum to " << std::fixed
                           << std::setprecision(3) << sum << " (recommended: 1.000).\n" << ConsoleUI::RESET;
@@ -590,6 +736,7 @@ void RiskEngine::runParameterMenu() {
             }
             ConsoleUI::pauseScreen();
         } else if (choice == 3) {
+            // [3] Edit MEDIUM and HIGH thresholds (enforcing med < high)
             AIParameters p = loadParameters();
             displayParameters(p);
             double med = ConsoleUI::readDouble("\n  New MEDIUM risk threshold (1.0 - 98.0): ", 1.0, 98.0);
@@ -608,6 +755,7 @@ void RiskEngine::runParameterMenu() {
             }
             ConsoleUI::pauseScreen();
         } else if (choice == 4) {
+            // [4] Train Logistic Regression via Batch Gradient Descent & refresh cohort scores
             double alpha = ConsoleUI::readDouble("  Learning rate alpha (default 0.10, range 0.001 - 2.0): ", 0.001, 2.0);
             int epochs   = ConsoleUI::readInt("  Training epochs (default 1000, range 50 - 20000): ", 50, 20000);
             if (trainLogisticRegression(alpha, epochs)) {
@@ -617,13 +765,16 @@ void RiskEngine::runParameterMenu() {
             }
             ConsoleUI::pauseScreen();
         } else if (choice == 5) {
+            // [5] Evaluate stored betas on HISTORICAL dataset without modifying parameters
             AIParameters p = loadParameters();
             printModelEvaluation(evaluateHistoricalModel(p));
             ConsoleUI::pauseScreen();
         } else if (choice == 6) {
+            // [6] Launch read-only "What-If" academic recovery simulator
             runWhatIfSimulator();
             ConsoleUI::pauseScreen();
         } else if (choice == 7) {
+            // [7] Manually trigger recalculation for all ACTIVE students
             int count = recalculateAllActiveStudents();
             if (count >= 0) {
                 std::cout << ConsoleUI::GREEN << "  [OK] Recalculated risk scores for "
@@ -631,6 +782,7 @@ void RiskEngine::runParameterMenu() {
             }
             ConsoleUI::pauseScreen();
         } else if (choice == 8) {
+            // [8] Restore factory defaults and recalculate cohort
             if (ConsoleUI::confirmAction("  Reset all AI weights, betas, and thresholds to defaults?")) {
                 if (resetDefaultParameters()) {
                     int count = recalculateAllActiveStudents();

@@ -4,6 +4,73 @@ This file tracks bugs encountered and changes made in the **AI-Powered Student A
 
 ---
 
+## 2026-12-06 — Admin Special Access to View Advisor Passwords (Module 1.1)
+
+### Motivation
+Allow `ADMIN`-tier users to look up Academic Advisor login credentials when assisting advisors, without exposing passwords in the general user list or to `ADVISOR`-tier accounts.
+
+### Changes Made
+- **`include/UserManager.h`** (`UserManager::viewAdvisorPasswords`):
+  - Declared the admin-only advisor password lookup method.
+- **`src/UserManager.cpp`**:
+  - Implemented `UserManager::viewAdvisorPasswords(const UserSession& session)`:
+    - Enforces an `ADMIN` role check and requires the logged-in admin to re-enter their own password via `Database::authenticateUser()` before revealing credentials.
+    - Queries `SELECT user_id, username, full_name, password FROM users WHERE role = 'ADVISOR' ORDER BY user_id ASC` (excluding `ADMIN` passwords).
+  - Updated `UserManager::runMenu()` to expose `[6] View Advisor Passwords (Admin Special Access)` exclusively to `ADMIN` users (`maxOpt = 6` for `ADMIN`, `maxOpt = 1` for `ADVISOR`).
+- **`AcademicRiskSystem.exe`**:
+  - Rebuilt with `g++ -std=c++17 -Wall -Wextra main.cpp src/*.cpp -Iinclude -IC:/msys64/ucrt64/include/mariadb -lmariadb -o AcademicRiskSystem.exe`.
+
+### Verification
+- Compiled with zero warnings/errors (`exit code 0`).
+- Verified against local XAMPP MySQL (`academic_risk_db`):
+  - Logged in as `admin`: `[6]` rejected an incorrect password (`Incorrect admin password. Access denied.`) and, with the correct admin password, displayed all 5 `ADVISOR` accounts and their passwords.
+  - Logged in as `advisor2` (`ADVISOR`): `[6]` is hidden and rejected (`Value must be between 0 and 1.`).
+
+---
+
+## 2026-12-06 — Add Multiple Academic Advisors & Student Sorting/Filtering by Advisor (Modules 2.0, 4.0, 5.0)
+
+### Motivation
+Expand the system beyond a single default advisor account so students can be assigned to individual Academic Advisors, sorted/filtered by advisor, and summarized by advisor workload and risk distribution.
+
+### Changes Made
+- **`schema.sql` & Live MySQL (`academic_risk_db`)**:
+  - Added `advisor_id INT DEFAULT NULL` with `CONSTRAINT fk_students_advisor FOREIGN KEY (advisor_id) REFERENCES users(user_id) ON DELETE SET NULL` to `students`.
+  - Seeded 4 additional `ADVISOR` accounts (`advisor2` `Dr. Norazlina Binti Mohd Yasin`, `advisor3` `Pn. Siti Mariam Binti Abdullah`, `advisor4` `Ts. Dr. Mohd Hafiz Bin Osman`, `advisor5` `Dr. Tan Mei Ling`, password `advisor123`) alongside `advisor` (`En. Ahmad Faiz Bin Rahman`).
+  - Distributed active seed students across the 5 advisors.
+- **`include/Database.h`**, **`src/Database.cpp`**, **`main.cpp`**:
+  - Added `Database::ensureSchemaUpdates()` called after connecting on startup to check `INFORMATION_SCHEMA.COLUMNS` and automatically add `students.advisor_id` (and `fk_students_advisor`) on older databases.
+- **`include/StudentManager.h`** & **`src/StudentManager.cpp`**:
+  - Added `AdvisorOption` struct and `advisorId` / `advisorName` fields on `StudentRecord` via `LEFT JOIN users u ON s.advisor_id = u.user_id`.
+  - Added `fetchAdvisors()` and `promptSelectAdvisor()` for assigning/updating a student's advisor in `addStudent()` (`2.1`) and `updateStudent()` (`2.3`).
+  - Expanded `viewAndSearchStudents()` (`2.2`) with:
+    - `[2] View All ACTIVE Students (Sorted by Academic Advisor, then Risk Score)` (assigned advisors A–Z, `Unassigned` last, sorted by `risk_score DESC` within each advisor).
+    - `[3] Filter ACTIVE Students by Academic Advisor`.
+    - `[5] Search by Matric No, Name, or Advisor`.
+  - Added an `Advisor` column to `printStudentTable()` and `Academic Advisor` field to `printStudentDetails()`.
+  - Updated `importStudentsFromFile()` (`2.5`) to accept an optional 10th `advisor` column (matching `user_id`, `username`, or `full_name`) while keeping 7–9 column files compatible.
+- **`src/ReportGenerator.cpp`** & **`src/InterventionManager.cpp`**:
+  - Added a `Breakdown by Academic Advisor` table to `displayCohortSummaryAndCharts()` (`5.1`) and an `Academic_Advisor` column to `exportCohortReportCsv()` (`5.2`).
+  - Displayed the student's `Assigned Advisor` in `InterventionManager::createInterventionForStudent()`.
+- **`AcademicRiskSystem.exe`**:
+  - Rebuilt with `g++ -std=c++17 -Wall -Wextra`.
+
+### Verification
+- Compiled with zero warnings/errors (`exit code 0`).
+- Tested `advisor2` login, sorting all 36 `ACTIVE` students by Academic Advisor + Risk Score, filtering by advisor (`7` advisees), viewing the `Breakdown by Academic Advisor` dashboard (`7` students per advisor + `1` Unassigned), adding/updating/deleting a temporary student with advisor assignment, and exporting CSV with the `Academic_Advisor` column.
+
+---
+
+## 2026-12-03 — Extensive Educational Code Comments Across Codebase
+
+### Changes Made
+- Added file-level, class/struct, function/method, and inline explanatory comments across `main.cpp`, `schema.sql`, all headers in `include/`, and all source files in `src/` without altering program logic.
+
+### Verification
+- Recompiled with `g++ -std=c++17 -Wall -Wextra` (`exit code 0`, zero warnings).
+
+---
+
 ## 2026-11-28 — Add Batch Student Import from `.txt` / `.csv` Files (Module 2.0)
 
 ### Motivation
