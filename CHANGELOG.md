@@ -4,6 +4,56 @@ This file tracks bugs encountered and changes made in the **AI-Powered Student A
 
 ---
 
+## 2026-12-07 — Friendly Partial-Match Hints on Student Search Prompts (Module 2.2)
+
+### Motivation
+Users may assume they have to type a full name or full matric number when searching. Adding a warm, single-line partial-match tip reassures users that a few letters or digits (e.g., `"Aiman"`, `"Faiz"`, or `"114"`) are enough.
+
+### Changes Made
+- **`src/StudentManager.cpp`**:
+  - Updated `[2] Quick Search Student` in `StudentManager::viewAndSearchStudents()` and `[Q]` live text filter in `StudentManager::browseActiveStudents()` to display:
+    `Tip: Partial match works! Just enter a few letters or digits (e.g. "Aiman", "Faiz", or "114").`
+    followed by concise `Search (Matric / Name / Advisor): ` / `Filter (Matric / Name / Advisor, Enter to clear): ` prompts.
+
+- **`AcademicRiskSystem.exe`**:
+  - Rebuilt with `g++ -std=c++17 -Wall -Wextra main.cpp src/*.cpp -Iinclude -IC:/msys64/ucrt64/include/mariadb -lmariadb -o AcademicRiskSystem.exe`.
+
+### Verification
+- Compiled `AcademicRiskSystem.exe` with zero warnings/errors (`exit code 0`).
+- Verified `[2] Quick Search` (`"Faiz"` → `7` matches) and `2.2.1` `[Q]` (`"114"` → `1` match) against local XAMPP MySQL (`academic_risk_db`).
+
+---
+
+## 2026-12-07 — Interactive Active Cohort Browser in Module 2.2 (Option A)
+
+### Motivation
+`2.2 View / Search Student Records` previously listed 6 separate one-shot menu options that repeated "ACTIVE Students", could not combine filters with custom sort orders (e.g., HIGH-risk students sorted by Advisor), and forced extra menu round-trips to change views or inspect a student.
+
+### Changes Made
+- **`include/StudentManager.h`**:
+  - Declared `StudentManager::browseActiveStudents()`.
+- **`src/StudentManager.cpp`**:
+  - Simplified `StudentManager::viewAndSearchStudents()` (`2.2`) to 3 focused choices:
+    - `[1] Browse Active Students   (Interactive Sort / Filter / Inspect)`
+    - `[2] Quick Search Student     (Matric No, Name, or Advisor)`
+    - `[3] View Historical Dataset  (ML Training Records)`
+  - Implemented `StudentManager::browseActiveStudents()` (`2.2.1 Active Cohort Browser`) with a live status bar and interactive toolbar supporting any combination of:
+    - `[S]` Sort (`Risk Score High->Low`, `Academic Advisor A->Z`, `Student Name A->Z`, `CGPA High->Low`, `Matric No A->Z`).
+    - `[T]` Filter by Risk Tier (`ALL`, `HIGH`, `MEDIUM`, `LOW`).
+    - `[A]` Filter by Academic Advisor (`ALL`, `Unassigned`, or any registered `ADVISOR`).
+    - `[Q]` Live text filter across `matric_no`, `full_name`, and `advisor_name`.
+    - `[I]` Inspect a student's full profile and `d1..d5` AI Risk Breakdown without leaving the browser.
+    - `[R]` Reset all filters/sort to defaults, and `[0]` Back directly to Module 2.0 (skipping redundant `pauseScreen()` prompts on exit).
+- **`AcademicRiskSystem.exe`**:
+  - Rebuilt with `g++ -std=c++17 -Wall -Wextra main.cpp src/*.cpp -Iinclude -IC:/msys64/ucrt64/include/mariadb -lmariadb -o AcademicRiskSystem.exe`.
+
+### Verification
+- Compiled with zero warnings/errors (`exit code 0`).
+- Verified end-to-end on branch `dev` against local XAMPP MySQL (`academic_risk_db`):
+  - Entered `2.2.1 Active Cohort Browser` (`36` records), combined `[T]` (`HIGH` -> `11` records) + `[S]` (`Academic Advisor A->Z`) + `[A]` (`Dr. Norazlina Binti Mohd Yasin` -> `3` records), inspected `B032410114` (`[I]`), reset (`[R]` -> `36` records), filtered live via `[Q]` (`"Tan"` -> `8` records), and exited cleanly with `[0]`.
+
+---
+
 ## 2026-12-06 — Admin Special Access to View Advisor Passwords (Module 1.1)
 
 ### Motivation

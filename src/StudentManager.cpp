@@ -1031,50 +1031,182 @@ void StudentManager::importStudentsFromFile() {
 }
 
 /**
- * @brief 2.2 Read: Provides 6 views/sorts over the `students` table, including
- *        sorting by Academic Advisor and filtering by Advisor.
- *        When a search matches exactly 1 student, also prints their full AI breakdown.
+ * @brief Interactive Active Cohort Browser (Option A): displays the student table and
+ *        provides a live toolbar to combine Risk Tier, Academic Advisor, and text filters
+ *        with dynamic sorting (Risk Score, Advisor, Name, CGPA, Matric) and student inspection.
+ */
+void StudentManager::browseActiveStudents() {
+    enum class SortMode {
+        RISK_DESC,
+        ADVISOR_ASC,
+        NAME_ASC,
+        CGPA_DESC,
+        MATRIC_ASC
+    };
+
+    std::string tierFilter = "ALL";
+    int advisorFilter = -1; // -1 = ALL, 0 = Unassigned, >0 = specific advisor user_id
+    std::string advisorFilterLabel = "ALL";
+    std::string searchFilter;
+    SortMode sortMode = SortMode::RISK_DESC;
+
+    auto sortLabel = [](SortMode mode) -> std::string {
+        switch (mode) {
+            case SortMode::RISK_DESC:   return "Risk Score (High->Low)";
+            case SortMode::ADVISOR_ASC: return "Academic Advisor (A->Z)";
+            case SortMode::NAME_ASC:    return "Student Name (A->Z)";
+            case SortMode::CGPA_DESC:   return "CGPA (High->Low)";
+            case SortMode::MATRIC_ASC:  return "Matric No (A->Z)";
+        }
+        return "Risk Score (High->Low)";
+    };
+
+    while (true) {
+        // Build dynamic SQL WHERE clause from active filters
+        std::ostringstream where;
+        where << "s.record_type = 'ACTIVE'";
+        if (tierFilter != "ALL") {
+            where << " AND s.risk_level = '" << db_.escapeString(tierFilter) << "'";
+        }
+        if (advisorFilter == 0) {
+            where << " AND s.advisor_id IS NULL";
+        } else if (advisorFilter > 0) {
+            where << " AND s.advisor_id = " << advisorFilter;
+        }
+        if (!searchFilter.empty()) {
+            std::string esc = db_.escapeString(searchFilter);
+            where << " AND (UPPER(s.matric_no) LIKE UPPER('%" << esc << "%') OR "
+                  << "UPPER(s.full_name) LIKE UPPER('%" << esc << "%') OR "
+                  << "UPPER(COALESCE(u.full_name, 'Unassigned')) LIKE UPPER('%" << esc << "%'))";
+        }
+
+        // Build SQL ORDER BY clause from selected sort mode
+        std::string orderBy;
+        switch (sortMode) {
+            case SortMode::RISK_DESC:
+                orderBy = "s.risk_score DESC, s.student_id ASC";
+                break;
+            case SortMode::ADVISOR_ASC:
+                orderBy = "CASE WHEN s.advisor_id IS NULL THEN 1 ELSE 0 END ASC, "
+                          "u.full_name ASC, s.risk_score DESC, s.student_id ASC";
+                break;
+            case SortMode::NAME_ASC:
+                orderBy = "s.full_name ASC, s.student_id ASC";
+                break;
+            case SortMode::CGPA_DESC:
+                orderBy = "s.cgpa DESC, s.risk_score DESC, s.student_id ASC";
+                break;
+            case SortMode::MATRIC_ASC:
+                orderBy = "s.matric_no ASC";
+                break;
+        }
+
+        ConsoleUI::printSubHeader("2.2.1 Active Cohort Browser");
+        printStudentTable(fetchStudents(where.str(), orderBy));
+
+        // Display current filter/sort state and live toolbar actions
+        std::cout << ConsoleUI::CYAN
+                  << "  View   : Tier=" << tierFilter
+                  << " | Advisor=" << advisorFilterLabel
+                  << " | Search=" << (searchFilter.empty() ? "(none)" : ("\"" + searchFilter + "\""))
+                  << " | Sort=" << sortLabel(sortMode) << "\n"
+                  << ConsoleUI::RESET
+                  << "  Actions: [S] Sort   [T] Filter Tier   [A] Filter Advisor   [Q] Search Text\n"
+                  << "           [I] Inspect ID/Matric        [R] Reset All        [0] Back\n";
+
+        std::string cmd = ConsoleUI::toUpper(ConsoleUI::readLine("\n  Select action [S/T/A/Q/I/R/0]: "));
+        if (std::cin.eof() || cmd == "0" || cmd == "B" || cmd == "BACK") {
+            return;
+        }
+
+        if (cmd == "S") {
+            std::cout << "  Sort by: [1] Risk Score (High->Low)  [2] Academic Advisor (A->Z)  "
+                      << "[3] Name (A->Z)  [4] CGPA (High->Low)  [5] Matric No\n";
+            int sOpt = ConsoleUI::readInt("  Choose sort [1-5]: ", 1, 5);
+            if (sOpt == 1) sortMode = SortMode::RISK_DESC;
+            else if (sOpt == 2) sortMode = SortMode::ADVISOR_ASC;
+            else if (sOpt == 3) sortMode = SortMode::NAME_ASC;
+            else if (sOpt == 4) sortMode = SortMode::CGPA_DESC;
+            else if (sOpt == 5) sortMode = SortMode::MATRIC_ASC;
+        } else if (cmd == "T") {
+            std::cout << "  Risk Tier: [0] ALL   [1] HIGH   [2] MEDIUM   [3] LOW\n";
+            int tOpt = ConsoleUI::readInt("  Choose tier [0-3]: ", 0, 3);
+            tierFilter = (tOpt == 1) ? "HIGH" : (tOpt == 2) ? "MEDIUM" : (tOpt == 3) ? "LOW" : "ALL";
+        } else if (cmd == "A") {
+            auto advisors = fetchAdvisors();
+            std::cout << "\n  Filter by Academic Advisor:\n"
+                      << "    [0] ALL Advisors\n"
+                      << "    [1] Unassigned\n";
+            for (std::size_t i = 0; i < advisors.size(); ++i) {
+                std::cout << "    [" << (i + 2) << "] " << advisors[i].fullName
+                          << " (" << advisors[i].username << ")\n";
+            }
+            int maxOpt = static_cast<int>(advisors.size()) + 1;
+            int aOpt = ConsoleUI::readInt("  Select option [0-" + std::to_string(maxOpt) + "]: ", 0, maxOpt);
+            if (aOpt == 0) {
+                advisorFilter = -1;
+                advisorFilterLabel = "ALL";
+            } else if (aOpt == 1) {
+                advisorFilter = 0;
+                advisorFilterLabel = "Unassigned";
+            } else {
+                const auto& chosen = advisors[static_cast<std::size_t>(aOpt - 2)];
+                advisorFilter = chosen.userId;
+                advisorFilterLabel = chosen.fullName;
+            }
+        } else if (cmd == "Q") {
+            std::cout << ConsoleUI::DIM
+                      << "  Tip: Partial match works! Just enter a few letters or digits (e.g. \"Aiman\", \"Faiz\", or \"114\").\n"
+                      << ConsoleUI::RESET;
+            searchFilter = ConsoleUI::readLine("  Filter (Matric / Name / Advisor, Enter to clear): ", true);
+        } else if (cmd == "I") {
+            std::string key = ConsoleUI::readLine("  Enter Student ID or Matric No to inspect: ");
+            auto opt = findByMatricOrId(key);
+            if (!opt.has_value()) {
+                std::cout << ConsoleUI::RED << "  Student '" << key << "' not found.\n"
+                          << ConsoleUI::RESET;
+            } else {
+                RiskResult breakdown = engine_.evaluate(opt->cgpa, opt->gpa,
+                                                        opt->labAssessment, opt->continuousAssess);
+                printStudentDetails(*opt, &breakdown);
+            }
+            ConsoleUI::pauseScreen();
+        } else if (cmd == "R") {
+            tierFilter = "ALL";
+            advisorFilter = -1;
+            advisorFilterLabel = "ALL";
+            searchFilter.clear();
+            sortMode = SortMode::RISK_DESC;
+        } else {
+            std::cout << ConsoleUI::RED << "  Unknown action '" << cmd
+                      << "'. Use S, T, A, Q, I, R, or 0.\n" << ConsoleUI::RESET;
+        }
+    }
+}
+
+/**
+ * @brief 2.2 Read: Streamlined 3-entry view menu:
+ *   [1] Interactive Active Cohort Browser (combine Sort + Tier/Advisor/Text Filters + Inspect)
+ *   [2] Quick Search across all students (ACTIVE & HISTORICAL)
+ *   [3] View HISTORICAL Training Dataset
  */
 void StudentManager::viewAndSearchStudents() {
     ConsoleUI::printSubHeader("2.2 View / Search Student Records");
-    std::cout << "  [1] View All ACTIVE Students (Sorted by Risk Score)\n"
-              << "  [2] View All ACTIVE Students (Sorted by Academic Advisor, then Risk Score)\n"
-              << "  [3] Filter ACTIVE Students by Academic Advisor\n"
-              << "  [4] Filter ACTIVE Students by Risk Tier (LOW / MEDIUM / HIGH)\n"
-              << "  [5] Search by Matric No, Name, or Advisor\n"
-              << "  [6] View HISTORICAL Training Dataset\n"
+    std::cout << "  [1] Browse Active Students   (Interactive Sort / Filter / Inspect)\n"
+              << "  [2] Quick Search Student     (Matric No, Name, or Advisor)\n"
+              << "  [3] View Historical Dataset  (ML Training Records)\n"
               << "  [0] Back\n";
 
-    int choice = ConsoleUI::readInt("\nSelect view option [0-6]: ", 0, 6);
+    int choice = ConsoleUI::readInt("\nSelect view option [0-3]: ", 0, 3);
     if (choice == 0 || std::cin.eof()) return;
 
     if (choice == 1) {
-        printStudentTable(fetchStudents("s.record_type = 'ACTIVE'"));
+        browseActiveStudents();
     } else if (choice == 2) {
-        // Place assigned advisors alphabetically A-Z, then Unassigned (NULL) at the bottom,
-        // and within each advisor group sort advisees from highest risk score to lowest.
-        printStudentTable(fetchStudents(
-            "s.record_type = 'ACTIVE'",
-            "CASE WHEN s.advisor_id IS NULL THEN 1 ELSE 0 END ASC, "
-            "u.full_name ASC, s.risk_score DESC, s.student_id ASC"));
-    } else if (choice == 3) {
-        std::string advName;
-        int advId = promptSelectAdvisor(0, false, &advName, "Filter by Academic Advisor:");
-        if (advId == 0) {
-            std::cout << "\n  ACTIVE Students with Unassigned Advisor:\n";
-            printStudentTable(fetchStudents("s.record_type = 'ACTIVE' AND s.advisor_id IS NULL"));
-        } else {
-            std::cout << "\n  ACTIVE Students Advised by " << advName << ":\n";
-            printStudentTable(fetchStudents(
-                "s.record_type = 'ACTIVE' AND s.advisor_id = " + std::to_string(advId)));
-        }
-    } else if (choice == 4) {
-        std::cout << "  [1] HIGH RISK   [2] MEDIUM RISK   [3] LOW RISK\n";
-        int tier = ConsoleUI::readInt("  Choose risk tier [1-3]: ", 1, 3);
-        std::string lvl = (tier == 1) ? "HIGH" : (tier == 2) ? "MEDIUM" : "LOW";
-        printStudentTable(fetchStudents("s.record_type = 'ACTIVE' AND s.risk_level = '" + lvl + "'"));
-    } else if (choice == 5) {
-        std::string term = ConsoleUI::readLine("  Enter Matric No, Name, or Advisor Name: ");
+        std::cout << ConsoleUI::DIM
+                  << "\n  Tip: Partial match works! Just enter a few letters or digits (e.g. \"Aiman\", \"Faiz\", or \"114\").\n"
+                  << ConsoleUI::RESET;
+        std::string term = ConsoleUI::readLine("  Search (Matric / Name / Advisor): ");
         std::string esc = db_.escapeString(term);
         auto results = fetchStudents("UPPER(s.matric_no) LIKE UPPER('%" + esc + "%') OR "
                                      "UPPER(s.full_name) LIKE UPPER('%" + esc + "%') OR "
@@ -1086,8 +1218,10 @@ void StudentManager::viewAndSearchStudents() {
                                                     results[0].continuousAssess);
             printStudentDetails(results[0], &breakdown);
         }
-    } else if (choice == 6) {
+        ConsoleUI::pauseScreen();
+    } else if (choice == 3) {
         printStudentTable(fetchStudents("s.record_type = 'HISTORICAL'", "s.student_id ASC"));
+        ConsoleUI::pauseScreen();
     }
 }
 
@@ -1215,12 +1349,11 @@ void StudentManager::runMenu() {
         }
 
         switch (choice) {
-            case 1: addStudent(); break;
+            case 1: addStudent(); ConsoleUI::pauseScreen(); break;
             case 2: viewAndSearchStudents(); break;
-            case 3: updateStudent(); break;
-            case 4: deleteStudent(); break;
-            case 5: importStudentsFromFile(); break;
+            case 3: updateStudent(); ConsoleUI::pauseScreen(); break;
+            case 4: deleteStudent(); ConsoleUI::pauseScreen(); break;
+            case 5: importStudentsFromFile(); ConsoleUI::pauseScreen(); break;
         }
-        ConsoleUI::pauseScreen();
     }
 }

@@ -97,6 +97,8 @@ private:
     int promptSelectAdvisor(int currentAdvisorId = 0, bool allowKeepCurrent = false,
                             std::string* outAdvisorName = nullptr,
                             const std::string& heading = "Assign Academic Advisor:");
+    /// Interactive Active Cohort browser with live Sort, Tier/Advisor/Text Filters, and Inspect.
+    void browseActiveStudents();
 
     /// Maps a 15-column joined MySQL row into a `StudentRecord` struct.
     StudentRecord mapRow(MYSQL_ROW row) const;
