@@ -2,44 +2,65 @@
 -- AI-Powered Student Academic Performance Risk Predictor & Early Intervention
 -- Database Schema & Realistic UTeM Seed Data (MySQL / MariaDB - XAMPP)
 -- Course: BAXU 2913 - Workshop 1 (UTeM FAICS)
+--
+-- This script is idempotent (safe to re-run):
+--   - CREATE DATABASE/TABLE IF NOT EXISTS avoids errors if already created.
+--   - INSERT IGNORE skips duplicate UNIQUE/PRIMARY keys.
+--   - Seed interventions use WHERE NOT EXISTS to avoid duplicate sample cases.
 -- ============================================================================
 
+-- Create the application database with full UTF-8 support (utf8mb4)
 CREATE DATABASE IF NOT EXISTS academic_risk_db
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
 
 USE academic_risk_db;
 
+-- ----------------------------------------------------------------------------
 -- 1. System Users (Advisors & Admins)
+--    Stores login credentials and role-based access control ('ADMIN'/'ADVISOR').
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
-    user_id INT AUTO_INCREMENT PRIMARY KEY,
-    username VARCHAR(50) NOT NULL UNIQUE,
-    password VARCHAR(255) NOT NULL,
-    full_name VARCHAR(100) NOT NULL,
-    role ENUM('ADMIN', 'ADVISOR') DEFAULT 'ADVISOR'
+    user_id INT AUTO_INCREMENT PRIMARY KEY,      -- Surrogate primary key
+    username VARCHAR(50) NOT NULL UNIQUE,        -- Unique login handle
+    password VARCHAR(255) NOT NULL,              -- Account password
+    full_name VARCHAR(100) NOT NULL,             -- Display name shown in menus & default advisor field
+    role ENUM('ADMIN', 'ADVISOR') DEFAULT 'ADVISOR' -- Controls access to User Management CRUD
 );
 
+-- ----------------------------------------------------------------------------
 -- 2. Students & Academic Assessments (Historical Training Data & Active Cohort)
+--    Dual-purpose table distinguished by `record_type`:
+--      - 'ACTIVE'     : Current semester students monitored for early intervention.
+--      - 'HISTORICAL' : Past students with known `actual_outcome` (0 or 1) used
+--                       to train & evaluate the Logistic Regression model.
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS students (
     student_id INT AUTO_INCREMENT PRIMARY KEY,
-    matric_no VARCHAR(20) NOT NULL UNIQUE,
+    matric_no VARCHAR(20) NOT NULL UNIQUE,       -- Student ID number (e.g., B032410101)
     full_name VARCHAR(100) NOT NULL,
-    course VARCHAR(20) NOT NULL,
-    cgpa DECIMAL(3,2) NOT NULL,
-    gpa DECIMAL(3,2) NOT NULL,
-    lab_assessment DECIMAL(5,2) NOT NULL,
-    continuous_assess DECIMAL(5,2) NOT NULL,
-    risk_score DECIMAL(5,2) DEFAULT 0.00,
-    risk_level ENUM('LOW', 'MEDIUM', 'HIGH') DEFAULT 'LOW',
+    course VARCHAR(20) NOT NULL,                 -- Programme code (BAXI, BAXZ, BITP, BITS)
+    cgpa DECIMAL(3,2) NOT NULL,                  -- Cumulative GPA (0.00 - 4.00)
+    gpa DECIMAL(3,2) NOT NULL,                   -- Latest semester GPA (0.00 - 4.00)
+    lab_assessment DECIMAL(5,2) NOT NULL,        -- Lab marks percentage (0.00 - 100.00)
+    continuous_assess DECIMAL(5,2) NOT NULL,     -- Continuous assessment % (0.00 - 100.00)
+    risk_score DECIMAL(5,2) DEFAULT 0.00,        -- Computed Hybrid AI Risk Score (0.00 - 100.00)
+    risk_level ENUM('LOW', 'MEDIUM', 'HIGH') DEFAULT 'LOW', -- Tier assigned via thresholds
     record_type ENUM('ACTIVE', 'HISTORICAL') DEFAULT 'ACTIVE',
-    actual_outcome TINYINT(1) DEFAULT NULL, -- 0 = Safe/Passed, 1 = Failed/Probation (Used for ML training)
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    actual_outcome TINYINT(1) DEFAULT NULL,      -- 0 = Safe/Passed, 1 = Failed/Probation (NULL for ACTIVE)
+    advisor_id INT DEFAULT NULL,                 -- Assigned Academic Advisor (references users.user_id)
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_students_advisor FOREIGN KEY (advisor_id) REFERENCES users(user_id) ON DELETE SET NULL
 );
 
+-- ----------------------------------------------------------------------------
 -- 3. Early Intervention & Counseling Logs
+--    Tracks advisor follow-ups for flagged students.
+--    ON DELETE CASCADE: deleting a student automatically deletes their cases.
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS interventions (
     intervention_id INT AUTO_INCREMENT PRIMARY KEY,
-    student_id INT NOT NULL,
+    student_id INT NOT NULL,                     -- Links to students.student_id
     advisor_name VARCHAR(100) NOT NULL,
     action_plan VARCHAR(255) NOT NULL,
     counseling_notes TEXT,
@@ -49,7 +70,13 @@ CREATE TABLE IF NOT EXISTS interventions (
     FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE
 );
 
+-- ----------------------------------------------------------------------------
 -- 4. AI Model Weights, Logistic Regression Coefficients & Thresholds
+--    Singleton configuration table (always stored at param_id = 1).
+--      - w_*    : Feature weights for the Weighted Deficit Score (S_weighted)
+--      - beta_* : Intercept (beta_0) & slopes (beta_1..5) for Logistic Regression
+--      - *_threshold : Cutoffs separating LOW / MEDIUM / HIGH tiers
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ai_parameters (
     param_id INT PRIMARY KEY DEFAULT 1,
     w_cgpa DECIMAL(4,3) DEFAULT 0.150,
@@ -71,8 +98,12 @@ CREATE TABLE IF NOT EXISTS ai_parameters (
 -- Seed Data: Users
 -- ============================================================================
 INSERT IGNORE INTO users (username, password, full_name, role) VALUES
-('admin', 'admin123', 'Muhammad Aiman Alif Bin Zaizi Pikri', 'ADMIN'),
-('advisor', 'advisor123', 'En. Ahmad Faiz Bin Rahman', 'ADVISOR');
+('admin',    'admin123',   'Muhammad Aiman Alif Bin Zaizi Pikri', 'ADMIN'),
+('advisor',  'advisor123', 'En. Ahmad Faiz Bin Rahman',           'ADVISOR'),
+('advisor2', 'advisor123', 'Dr. Norazlina Binti Mohd Yasin',      'ADVISOR'),
+('advisor3', 'advisor123', 'Pn. Siti Mariam Binti Abdullah',      'ADVISOR'),
+('advisor4', 'advisor123', 'Ts. Dr. Mohd Hafiz Bin Osman',        'ADVISOR'),
+('advisor5', 'advisor123', 'Dr. Tan Mei Ling',                    'ADVISOR');
 
 -- ============================================================================
 -- Seed Data: Default AI Parameters (param_id = 1)
@@ -148,7 +179,39 @@ INSERT IGNORE INTO students (
 ('B032410115', 'Wan Muhammad Iqbal Bin Wan Azmi',     'BAXI', 2.02, 1.55, 42.00, 38.00, 76.80, 'HIGH', 'ACTIVE', NULL);
 
 -- ============================================================================
+-- Seed Advisor Assignments for the 15 ACTIVE Cohort Students
+-- Uses username lookups so assignments remain valid regardless of user_id.
+-- Only fills rows where advisor_id IS NULL so manual reassignments are kept.
+-- ============================================================================
+UPDATE students s
+JOIN users u ON u.username = 'advisor'
+SET s.advisor_id = u.user_id
+WHERE s.advisor_id IS NULL AND s.matric_no IN ('B032410101', 'B032410107', 'B032410112');
+
+UPDATE students s
+JOIN users u ON u.username = 'advisor2'
+SET s.advisor_id = u.user_id
+WHERE s.advisor_id IS NULL AND s.matric_no IN ('B032410102', 'B032410111', 'B032410114');
+
+UPDATE students s
+JOIN users u ON u.username = 'advisor3'
+SET s.advisor_id = u.user_id
+WHERE s.advisor_id IS NULL AND s.matric_no IN ('B032410103', 'B032410106', 'B032410113');
+
+UPDATE students s
+JOIN users u ON u.username = 'advisor4'
+SET s.advisor_id = u.user_id
+WHERE s.advisor_id IS NULL AND s.matric_no IN ('B032410104', 'B032410108', 'B032410115');
+
+UPDATE students s
+JOIN users u ON u.username = 'advisor5'
+SET s.advisor_id = u.user_id
+WHERE s.advisor_id IS NULL AND s.matric_no IN ('B032410105', 'B032410109', 'B032410110');
+
+-- ============================================================================
 -- Seed Data: 4 Sample Interventions for High & Medium Risk Active Students
+-- Looks up each student's dynamic `student_id` via `matric_no`, and only
+-- inserts if that student does not already have an intervention row.
 -- ============================================================================
 INSERT INTO interventions (student_id, advisor_name, action_plan, counseling_notes, status)
 SELECT s.student_id, 'Dr. Norazlina Binti Mohd Yasin',

@@ -1,3 +1,12 @@
+/**
+ * @file ReportGenerator.cpp
+ * @brief Implementation of Module 5.0: Analytical Report & CSV Export Generator.
+ *
+ * Uses SQL aggregate queries (`COUNT`, `SUM(CASE ...)`, `AVG`, `GROUP BY`) to compute
+ * real-time cohort analytics, renders proportional ASCII bar charts in the console,
+ * and exports Excel-friendly UTF-8 CSV files with RFC 4180 quoting.
+ */
+
 #include "ReportGenerator.h"
 #include "ConsoleUtils.h"
 
@@ -9,6 +18,12 @@
 
 ReportGenerator::ReportGenerator(Database& db) : db_(db) {}
 
+/**
+ * @brief Escapes a single cell value according to RFC 4180 CSV rules.
+ *
+ * If the field contains a comma, double quote, or newline, the entire field is
+ * wrapped in `"..."` and any internal `"` is doubled (`""`) so Excel parses it safely.
+ */
 std::string ReportGenerator::csvEscape(const std::string& field) {
     bool needsQuotes = field.find_first_of(",\"\n\r") != std::string::npos;
     if (!needsQuotes) {
@@ -26,12 +41,17 @@ std::string ReportGenerator::csvEscape(const std::string& field) {
     return out;
 }
 
+/**
+ * @brief Prints one horizontal ASCII bar row scaled to `MAX_BAR_WIDTH` (40 characters).
+ *        Guarantees at least 1 '#' block whenever `count > 0` so non-zero categories stay visible.
+ */
 void ReportGenerator::printBarLine(const std::string& label,
                                    int count,
                                    int total,
                                    const std::string& colorCode) {
     constexpr int MAX_BAR_WIDTH = 40;
     double pct = (total > 0) ? (static_cast<double>(count) * 100.0 / total) : 0.0;
+    // `+ 0.5` performs standard round-to-nearest-integer on non-negative values
     int barLen = (total > 0) ? static_cast<int>((static_cast<double>(count) / total) * MAX_BAR_WIDTH + 0.5) : 0;
     if (count > 0 && barLen == 0) {
         barLen = 1;
@@ -45,9 +65,18 @@ void ReportGenerator::printBarLine(const std::string& label,
               << " (" << std::fixed << std::setprecision(1) << std::setw(5) << pct << "%)\n";
 }
 
+/**
+ * @brief 5.1 Displays a comprehensive cohort analytics dashboard:
+ *   1. Cohort-wide averages (CGPA, GPA, Lab%, CA%, Mean Hybrid Risk Score)
+ *   2. ASCII bar chart of LOW / MEDIUM / HIGH risk tier counts
+ *   3. Programme (`course`) breakdown sorted by highest average risk score
+ *   4. Intervention status summary (OPEN / IN_PROGRESS / RESOLVED)
+ *   5. Top 5 highest-risk ACTIVE students
+ */
 void ReportGenerator::displayCohortSummaryAndCharts() {
     ConsoleUI::printSubHeader("5.1 Active Cohort Risk Distribution & Analytics");
 
+    // Aggregate counts & means for the ACTIVE cohort in a single SQL round-trip
     const std::string summarySql =
         "SELECT "
         "COUNT(*) AS total, "
@@ -92,7 +121,7 @@ void ReportGenerator::displayCohortSummaryAndCharts() {
     printBarLine("MEDIUM RISK", medCnt,  total, ConsoleUI::YELLOW);
     printBarLine("HIGH RISK",   highCnt, total, ConsoleUI::RED);
 
-    // Course breakdown
+    // Breakdown grouped by academic programme (e.g., BAXI, BAXZ, BITP, BITS)
     const std::string courseSql =
         "SELECT course, COUNT(*), "
         "SUM(CASE WHEN risk_level = 'HIGH' THEN 1 ELSE 0 END), "
@@ -123,7 +152,43 @@ void ReportGenerator::displayCohortSummaryAndCharts() {
         }
     }
 
-    // Intervention status summary
+    // Breakdown grouped by assigned Academic Advisor (with Unassigned placed last)
+    const std::string advisorSql =
+        "SELECT COALESCE(u.full_name, 'Unassigned') AS advisor_name, COUNT(*), "
+        "SUM(CASE WHEN s.risk_level = 'HIGH' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN s.risk_level = 'MEDIUM' THEN 1 ELSE 0 END), "
+        "AVG(s.risk_score) "
+        "FROM students s "
+        "LEFT JOIN users u ON s.advisor_id = u.user_id "
+        "WHERE s.record_type = 'ACTIVE' "
+        "GROUP BY s.advisor_id, u.full_name "
+        "ORDER BY CASE WHEN s.advisor_id IS NULL THEN 1 ELSE 0 END ASC, u.full_name ASC";
+
+    MysqlResult aRes = db_.query(advisorSql);
+    if (aRes.valid() && aRes.numRows() > 0) {
+        std::cout << "\n" << ConsoleUI::BOLD << "  Breakdown by Academic Advisor:\n" << ConsoleUI::RESET
+                  << "  " << std::left
+                  << std::setw(36) << "Academic Advisor"
+                  << std::right
+                  << std::setw(10) << "Advisees"
+                  << std::setw(11) << "High Risk"
+                  << std::setw(11) << "Med Risk"
+                  << std::setw(14) << "Avg RiskScore" << "\n"
+                  << "  " << std::string(82, '-') << "\n";
+        MYSQL_ROW aRow;
+        while ((aRow = aRes.fetchRow()) != nullptr) {
+            std::cout << "  " << std::left << std::setw(36)
+                      << ConsoleUI::truncateText(aRow[0] ? aRow[0] : "Unassigned", 34)
+                      << std::right
+                      << std::setw(10) << (aRow[1] ? aRow[1] : "0")
+                      << std::setw(11) << (aRow[2] ? aRow[2] : "0")
+                      << std::setw(11) << (aRow[3] ? aRow[3] : "0")
+                      << std::setw(14) << std::setprecision(2) << (aRow[4] ? std::atof(aRow[4]) : 0.0)
+                      << "\n";
+        }
+    }
+
+    // Aggregate intervention case counts across all statuses
     const std::string intSql =
         "SELECT "
         "COUNT(*), "
@@ -147,7 +212,7 @@ void ReportGenerator::displayCohortSummaryAndCharts() {
         }
     }
 
-    // Top 5 highest risk active students
+    // Spotlight the top 5 highest-risk ACTIVE students requiring immediate attention
     const std::string topSql =
         "SELECT matric_no, full_name, course, cgpa, gpa, risk_score, risk_level "
         "FROM students WHERE record_type = 'ACTIVE' "
@@ -170,6 +235,10 @@ void ReportGenerator::displayCohortSummaryAndCharts() {
     }
 }
 
+/**
+ * @brief 5.2 Exports all ACTIVE students paired with their single most recent
+ *        intervention case (if any) to a UTF-8 CSV file ready for Microsoft Excel.
+ */
 void ReportGenerator::exportCohortReportCsv() {
     ConsoleUI::printSubHeader("5.2 Export Full Cohort & Intervention Report to CSV");
 
@@ -178,12 +247,16 @@ void ReportGenerator::exportCohortReportCsv() {
     if (filename.empty()) {
         filename = "academic_risk_report.csv";
     }
+    // Automatically append .csv if the user omitted the extension
     if (filename.size() < 4 || filename.substr(filename.size() - 4) != ".csv") {
         filename += ".csv";
     }
 
+    // Correlated subquery selects at most one (the latest) intervention_id per student
+    // so students with multiple counseling sessions aren't duplicated in the CSV export.
     const std::string sql =
         "SELECT s.student_id, s.matric_no, s.full_name, s.course, "
+        "COALESCE(u.full_name, 'Unassigned') AS academic_advisor, "
         "s.cgpa, s.gpa, s.lab_assessment, s.continuous_assess, "
         "s.risk_score, s.risk_level, s.record_type, "
         "COALESCE(i.status, 'NONE') AS latest_intervention_status, "
@@ -191,6 +264,7 @@ void ReportGenerator::exportCohortReportCsv() {
         "COALESCE(i.action_plan, '') AS action_plan, "
         "COALESCE(i.counseling_notes, '') AS counseling_notes "
         "FROM students s "
+        "LEFT JOIN users u ON s.advisor_id = u.user_id "
         "LEFT JOIN interventions i ON i.intervention_id = ("
         "  SELECT i2.intervention_id FROM interventions i2 "
         "  WHERE i2.student_id = s.student_id "
@@ -206,6 +280,7 @@ void ReportGenerator::exportCohortReportCsv() {
         return;
     }
 
+    // Open in binary mode so exact UTF-8 BOM bytes and CRLF (\r\n) line endings are preserved
     std::ofstream out(filename, std::ios::binary);
     if (!out.is_open()) {
         std::cout << ConsoleUI::RED << "  Could not open '" << filename
@@ -213,16 +288,16 @@ void ReportGenerator::exportCohortReportCsv() {
         return;
     }
 
-    // Write UTF-8 BOM for seamless Microsoft Excel compatibility
+    // Write UTF-8 BOM (0xEF 0xBB 0xBF) so Microsoft Excel auto-detects UTF-8 encoding cleanly
     out << "\xEF\xBB\xBF";
-    out << "Student_ID,Matric_No,Full_Name,Course,CGPA,Latest_GPA,Lab_Assessment_Pct,"
+    out << "Student_ID,Matric_No,Full_Name,Course,Academic_Advisor,CGPA,Latest_GPA,Lab_Assessment_Pct,"
            "Continuous_Assessment_Pct,Hybrid_Risk_Score,Risk_Level,Record_Type,"
-           "Latest_Intervention_Status,Advisor_Name,Action_Plan,Counseling_Notes\r\n";
+           "Latest_Intervention_Status,Intervention_Advisor,Action_Plan,Counseling_Notes\r\n";
 
     int exported = 0;
     MYSQL_ROW row;
     while ((row = res.fetchRow()) != nullptr) {
-        for (int col = 0; col < 15; ++col) {
+        for (int col = 0; col < 16; ++col) {
             if (col > 0) out << ",";
             std::string val = row[col] ? row[col] : "";
             out << csvEscape(val);
@@ -237,6 +312,9 @@ void ReportGenerator::exportCohortReportCsv() {
               << ConsoleUI::RESET;
 }
 
+/**
+ * @brief Runs the interactive Module 5.0 submenu loop.
+ */
 void ReportGenerator::runMenu() {
     while (true) {
         ConsoleUI::printHeader("MODULE 5.0 - ANALYTICAL REPORT & CSV EXPORT GENERATOR");
