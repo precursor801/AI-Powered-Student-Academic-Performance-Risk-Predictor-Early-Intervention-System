@@ -4,6 +4,25 @@ This file tracks bugs encountered and changes made in the **AI-Powered Student A
 
 ---
 
+## 2026-12-07 — Fix Institution Acronym Typo (`FAICS` -> `FAIX`) Across Code & Documentation
+
+### Motivation
+Corrected the UTeM faculty acronym from `FAICS` to `FAIX` in the startup title banner and project documentation.
+
+### Changes Made
+- **`main.cpp`** (line 148): Updated startup banner from `UTeM FAICS` to `UTeM FAIX`.
+- **`schema.sql`** (line 4): Updated header comment from `(UTeM FAICS)` to `(UTeM FAIX)`.
+- **`antigravity_project_handoff_document.md`** (line 9): Updated institution line from `(FAICS)` to `(FAIX)`.
+
+- **`AcademicRiskSystem.exe`**:
+  - Rebuilt with `g++ -std=c++17 -Wall -Wextra main.cpp src/*.cpp -Iinclude -IC:/msys64/ucrt64/include/mariadb -lmariadb -o AcademicRiskSystem.exe`.
+
+### Verification
+- Searched entire workspace (`AcademicRiskSystem.exe` and `.git` excluded): `Remaining FAICS matches: 0`.
+- Rebuilt `AcademicRiskSystem.exe` with `g++ -std=c++17 -Wall -Wextra` (`exit code 0`, zero warnings) and confirmed the startup banner outputs `Course: BAXU 2913 - Workshop 1 | UTeM FAIX`.
+
+---
+
 ## 2026-12-07 — Friendly Partial-Match Hints on Student Search Prompts (Module 2.2)
 
 ### Motivation

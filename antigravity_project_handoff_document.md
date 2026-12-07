@@ -6,7 +6,7 @@
 
 * **Course:** BAXU 2913 – Workshop 1
 
-* **Institution:** Universiti Teknikal Malaysia Melaka (UTeM), Faculty of Artificial Intelligence and Cyber Security (FAICS)
+* **Institution:** Universiti Teknikal Malaysia Melaka (UTeM), Faculty of Artificial Intelligence and Cyber Security (FAIX)
 
 * **Student / Developer:** Muhammad Aiman Alif Bin Zaizi Pikri (Course: BAXI)
 

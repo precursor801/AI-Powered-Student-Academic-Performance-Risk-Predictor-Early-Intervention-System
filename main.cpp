@@ -145,7 +145,7 @@ int main() {
 
     ConsoleUI::printHeader(
         "AI-POWERED STUDENT ACADEMIC PERFORMANCE RISK PREDICTOR & EARLY INTERVENTION SYSTEM\n"
-        "  Course: BAXU 2913 - Workshop 1 | UTeM FAICS");
+        "  Course: BAXU 2913 - Workshop 1 | UTeM FAIX");
 
     // Step 1: Connect to MySQL (Database destructor will automatically disconnect on exit)
     Database db;
