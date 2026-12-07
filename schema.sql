@@ -1,7 +1,7 @@
 -- ============================================================================
 -- AI-Powered Student Academic Performance Risk Predictor & Early Intervention
 -- Database Schema & Realistic UTeM Seed Data (MySQL / MariaDB - XAMPP)
--- Course: BAXU 2913 - Workshop 1 (UTeM FAICS)
+-- Course: BAXU 2913 - Workshop 1 (UTeM FAIX)
 --
 -- This script is idempotent (safe to re-run):
 --   - CREATE DATABASE/TABLE IF NOT EXISTS avoids errors if already created.
