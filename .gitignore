@@ -75,3 +75,7 @@ Testing/
 .vs/
 Thumbs.db
 Desktop.ini
+
+# Local academic reports & documentation (may contain personal details)
+ANALYSIS_AND_DESIGN_REPORT.md
+Documentation/
